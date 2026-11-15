@@ -1,0 +1,9 @@
+# Per-user config, invoked by github-backup-daily.sh, not /etc/logrotate.d.
+"@HOME@/.local/state/github-backup/run.log" {
+    daily
+    rotate 7
+    compress
+    missingok
+    notifempty
+    create 0600
+}

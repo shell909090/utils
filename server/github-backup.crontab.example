@@ -1,0 +1,4 @@
+# Add to your user's crontab with crontab -e; time is the server's local timezone.
+# Output is recorded by the wrapper in ~/.local/state/github-backup/run.log.
+MAILTO=""
+48 4 * * * /bin/sh "$HOME/bin/github-backup-daily.sh"
