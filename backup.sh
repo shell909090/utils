@@ -1,36 +1,66 @@
 #!/bin/bash
 
-TGT="$1"
+set -eo pipefail
+
+TGT="${1:?missing SSH target}"
 if [[ "$TGT" == *.tar.gz.gpg ]]; then
     TGT=${TGT::-11}
 fi
-rm -f "$TGT.tar.gz.gpg"
-
-read -s -p "Enter your password: " PASSWORD
-echo ''
+workdir=$(mktemp -d /tmp/backup.XXXXXXXXXX)
+ssh_options=(-o ControlMaster=auto -o "ControlPath=$workdir/socket" -o ControlPersist=1m)
+output="$TGT.tar.gz.gpg"
+partial=
+cleanup_local() {
+    if [[ -n "$partial" && -f "$partial" ]]; then
+        rm -- "$partial"
+    fi
+    if [[ -S "$workdir/socket" ]]; then
+        ssh "${ssh_options[@]}" -O exit "$TGT" || true
+    fi
+    rmdir -- "$workdir"
+}
+trap cleanup_local EXIT
 
 echo "create backup."
-ssh -o ControlMaster=yes -o ControlPath=/tmp/ssh_mux_%h_%p_%r -o ControlPersist=1m "$TGT" <<EOF
-pushd .
-TMPDIR=\$(mktemp -d)
-cd \$TMPDIR
-apt-mark showmanual > apt-mark-manual.lst
-dpkg -l > dpkg.lst
-tar uf backup.tar apt-mark-manual.lst dpkg.lst ~/service ~/configs > /dev/null
-FULLPATH=\$(realpath ~/configs)
-echo $PASSWORD | sudo -S bash -c "while read i; do tar uf backup.tar \\\$i; done < \$FULLPATH"
-test -x ~/backup.sh && tar uf backup.tar ~/backup.sh
-test -x ~/backup.sh && ~/backup.sh
-gzip -c backup.tar > ~/backup.tar.gz
-popd
-rm -rf \$TMPDIR
-EOF
+remote_dir=$(ssh -T "${ssh_options[@]}" "$TGT" 'set -e; dir=$(mktemp -d); cd "$dir"; pwd -P')
+# Quote the remote path for the login shell that SSH uses to run each command.
+quoted_dir="'${remote_dir//\'/\'\\\'\'}'"
+ssh -t "${ssh_options[@]}" "$TGT" "set -e; cd $quoted_dir;" '
+    archive_dir=$PWD
+    tmpdir=$archive_dir/work
+    cleanup() {
+        rm -r -- "$tmpdir"
+        if [ ! -f "$archive_dir/backup.tar.gz" ]; then
+            rm -r -- "$archive_dir"
+        fi
+    }
+    trap cleanup EXIT
+    mkdir -- "$tmpdir"
+    cd "$tmpdir"
+    apt-mark showmanual > apt-mark-manual.lst
+    dpkg -l > dpkg.lst
+    tar uf backup.tar apt-mark-manual.lst dpkg.lst ~/service ~/configs
+    sudo /bin/sh -e -s -- "$HOME/configs" <<"CONFIG_LOOP"
+while read entry || [ -n "$entry" ]; do
+    # Each line supplies tar arguments with shell word splitting and globbing.
+    tar uf backup.tar $entry
+done < "$1"
+CONFIG_LOOP
+    if [ -x ~/backup.sh ]; then
+        tar uf backup.tar ~/backup.sh
+        ~/backup.sh
+    fi
+    gzip -c backup.tar > "$archive_dir/backup.partial"
+    mv "$archive_dir/backup.partial" "$archive_dir/backup.tar.gz"
+' || exit 1
 
-echo "copy backup back"
-ssh -o ControlMaster=no -o ControlPath=/tmp/ssh_mux_%h_%p_%r -o ControlPersist=1m "$TGT" 'cat backup.tar.gz' | gpg -e -r 0xC9A514BA45DE0475! > "$TGT.tar.gz.gpg"
+archive="$remote_dir/backup.tar.gz"
+echo "copy backup from $TGT:$archive"
+partial=$(mktemp -- "$output.XXXXXXXXXX")
+ssh -T "${ssh_options[@]}" "$TGT" "cat $quoted_dir/backup.tar.gz" |
+    gpg -e -r 0xC9A514BA45DE0475! > "$partial"
+mv -fT -- "$partial" "$output"
+partial=
 
 echo "cleanup remote"
-ssh -o ControlMaster=no -o ControlPath=/tmp/ssh_mux_%h_%p_%r -o ControlPersist=1m "$TGT" 'rm -rf ~/backup.tar.gz'
-
-echo "close control master"
-ssh -o ControlMaster=no -o ControlPath=/tmp/ssh_mux_%h_%p_%r -o ControlPersist=1m -O exit "$TGT"
+ssh -T "${ssh_options[@]}" "$TGT" "rm -- $quoted_dir/backup.tar.gz && rmdir -- $quoted_dir"
