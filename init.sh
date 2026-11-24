@@ -24,7 +24,7 @@ Components: main contrib non-free non-free-firmware
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 
 Types: deb
-URIs: https://mirrors.ustc.edu.cn/debian-security
+URIs: https://security.debian.org/debian-security
 Suites: trixie-security
 Components: main contrib non-free non-free-firmware
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
@@ -36,8 +36,8 @@ _aptproxy() {
     CFG=/etc/apt/apt.conf.d/98proxy
     if [ ! -e $CFG ]; then
 	cat > $CFG <<EOF
-Acquire::http::Proxy "http://router.lan:8118/";
-Acquire::https::Proxy "http://router.lan:8118/";
+Acquire::http::Proxy "http://192.168.33.1:8118/";
+Acquire::https::Proxy "http://192.168.33.1:8118/";
 EOF
     fi
 }
