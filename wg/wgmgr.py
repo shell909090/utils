@@ -67,6 +67,7 @@ def gen_peer(cfg, name):
             cidrs.append(pcfg['net'])
         if cidrs:
             peer['AllowedIPs'] = ','.join(cidrs)
+        copy_in_case(peer, 'PresharedKey', pcfg, 'presharedkey')
         copy_in_case(peer, 'PersistentKeepalive', pcfg, 'keepalive')
         conf.append(fmt_data('Peer', peer))
 
