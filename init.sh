@@ -29,7 +29,9 @@ Suites: trixie-security
 Components: main contrib non-free non-free-firmware
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 EOF
+	[ $? -eq 0 ] || return 1
     fi
+    apt-get update
 }
 
 _aptproxy() {
@@ -52,33 +54,49 @@ EOF
 }
 
 _aptinst() {
-    apt-get install aptitude -y
-    aptitude install sudo less curl wget -y
-    aptitude install isc-dhcp-client iputils-ping mtr-tiny netcat-openbsd -y
+    apt-get install sudo less curl wget -y
+    apt-get install isc-dhcp-client iputils-ping mtr-tiny netcat-openbsd -y
     # dnsutils - too big
-    aptitude install vim nano htop tmux -y
+    apt-get install vim nano htop tmux -y
 }
 
-set-ssh-config() {
-    key="$1"
-    value="$2"
-    sed -i "s/^\W*$key [^\.,]*/$key $value/" "$CFG"
-    if ! grep -q "$key $value" "$CFG" > /dev/null
-    then
-	echo "$key $value" >> "$CFG"
+sshd-ecdsa384-key() {
+    local key=/etc/ssh/ssh_host_ecdsa384_key
+    if [ ! -e "$key" ]; then
+	ssh-keygen -q -t ecdsa -b 384 -N '' -f "$key" || return
     fi
 }
 
 _sshd-config() {
-    CFG=/etc/ssh/sshd_config
-    set-ssh-config "PasswordAuthentication" "no"
-    set-ssh-config "PermitEmptyPasswords" "no"
-    set-ssh-config "PermitRootLogin" "no"
-    set-ssh-config "UseDNS" "no"
+    local cfg=/etc/ssh/sshd_config.d/50-harden.conf
+    local effective_config
+    sshd-ecdsa384-key || return
+    mkdir -p /etc/ssh/sshd_config.d || return
+    if [ ! -e "$cfg" ]; then
+	cat > "$cfg" <<EOF
+PasswordAuthentication no
+PermitEmptyPasswords no
+PermitRootLogin no
+UseDNS no
+HostKey /etc/ssh/ssh_host_ecdsa384_key
+HostKey /etc/ssh/ssh_host_rsa_key
+HostKeyAlgorithms ecdsa-sha2-nistp384,rsa-sha2-512,rsa-sha2-256
+KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
+MACs hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,umac-128-etm@openssh.com
+EOF
+	[ $? -eq 0 ] || return 1
+    fi
+    /usr/sbin/sshd -t || return
+    effective_config=$(/usr/sbin/sshd -T) || return
+    printf '%s\n' "$effective_config" | grep -E '^(passwordauthentication|permitemptypasswords|permitrootlogin|usedns|hostkey|hostkeyalgorithms|kexalgorithms|macs) ' || return
+    echo "SSH configuration check passed."
+    systemctl reload ssh.service || return
+    echo "SSH service reloaded."
 }
 
 _sshd-hostkey() {
-    rm /etc/ssh/*host*
+    rm /etc/ssh/*host* || return
+    sshd-ecdsa384-key || return
     dpkg-reconfigure openssh-server
 }
 
@@ -105,7 +123,7 @@ ipXtables() {
 _iptables() {
     IPT=iptables
     if [ ! -e /etc/iptables/rules.v4 ]; then
-	aptitude install -y iptables-persistent
+	apt-get install -y iptables-persistent
 	ipXtables ipv4 > /etc/iptables/rules.v4
     fi
 }
@@ -113,7 +131,7 @@ _iptables() {
 _ip6tables() {
     IPT=ip6tables
     if [ ! -e /etc/iptables/rules.v6 ]; then
-	aptitude install -y iptables-persistent
+	apt-get install -y iptables-persistent
 	ipXtables ipv6 > /etc/iptables/rules.v6
     fi
 }
@@ -135,12 +153,15 @@ net.ipv4.tcp_wmem = 4096 655360 16777216
 # 快速失败
 net.ipv4.tcp_retries2 = 8
 EOF
-	sysctl -p /etc/sysctl.d/net.conf
     fi
+    sysctl -p /etc/sysctl.d/net.conf
     CFG=/etc/sysctl.d/hardening.conf
     if [ ! -e $CFG ]; then
 	cat > $CFG <<EOF
-# 反向路径过滤（防 IP 欺骗）
+# 路由器启用
+# net.ipv4.ip_forward = 1
+# net.ipv6.conf.all.forwarding = 1
+# 反向路径过滤（防 IP 欺骗。多出口、隧道或非对称路由改为2）
 net.ipv4.conf.all.rp_filter = 1
 net.ipv4.conf.default.rp_filter = 1
 # 拒绝 ICMP 重定向
@@ -156,8 +177,8 @@ kernel.kptr_restrict = 1
 # 内核日志访问控制
 kernel.dmesg_restrict = 1
 EOF
-	sysctl -p /etc/sysctl.d/hardening.conf
     fi
+    sysctl -p /etc/sysctl.d/hardening.conf
 }
 
 _service() {
@@ -258,7 +279,7 @@ EOF
 
 _emacs() {
     if [ ! -e ~/.emacs.d ]; then
-	aptitude install -y git make emacs auto-complete-el dictionary-el emacs-goodies-el color-theme magit
+	apt-get install -y git make emacs auto-complete-el dictionary-el emacs-goodies-el color-theme magit
 	git clone git://github.com/shell909090/emacscfg.git ~/.emacs.d
 	make -C ~/.emacs.d install
     fi
