@@ -116,12 +116,7 @@ make -C telegram-events test coverage complexity mi
 5. 在一台测试机执行 `logger -p auth.info -t sudo -- "telegram-events test"`。有效记录返回 `200 Queued`，同一来源首条记录入队约 30 秒后发往 Telegram。窗口内按接收顺序排列，超出消息长度或单批 100 条时分批发送，单条过长的正文会截短。发送失败时保留该批并重试，有可能重复送达。
 
 ```sh
-python3 - tokyo-01 <<'PYTHON'
-import getpass, hmac, sys
-identity = sys.argv[1]
-master = getpass.getpass("HMAC_SECRET: ").encode()
-print(identity + ":" + hmac.digest(master, identity.encode(), "sha256").hex())
-PYTHON
+python3 telegram-events/issue_token.py tokyo-01
 ```
 
 ```toml
@@ -134,4 +129,4 @@ tag = "add-syslog-digest"
 new_sqlite_classes = ["SyslogDigest"]
 ```
 
-GitHub 迁移时将 `gh` 开头的身份加入同一允许列表，用上述命令签发凭据，将冒号后的十六进制文本填入 GitHub App 的 Webhook secret。过渡期间 Worker 同时接受原 `WEBHOOK_SECRET`。确认新签名投递成功后删除旧 Secret。吊销机器时从名单中移除旧 ID，使用新 ID 换发凭据。
+GitHub 迁移时将 `gh` 开头的身份加入同一允许列表，从仓库根目录运行 `python3 telegram-events/issue_token.py gh-main`（替换为实际 ID），将输出直接填入 GitHub App 的 Webhook secret。过渡期间 Worker 同时接受原 `WEBHOOK_SECRET`。确认新签名投递成功后删除旧 Secret。吊销机器时从名单中移除旧 ID，使用新 ID 换发凭据。

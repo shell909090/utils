@@ -9,3 +9,4 @@
 | [Makefile](Makefile) | 提供 test、coverage、complexity 和 mi 四个检查目标。 |
 | [.gitignore](.gitignore) | 忽略本地检查工具目录 `.quality-tools/`。 |
 | [rsyslog.conf.example](rsyslog.conf.example) | 服务器端过滤和 HTTPS 转发配置示例。 |
+| [issue_token.py](issue_token.py) | 在签发端生成 GitHub Webhook secret 或 syslog 凭据。 |
