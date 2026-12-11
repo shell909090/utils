@@ -1,6 +1,6 @@
 # telegram-events
 
-本项目将不同来源的事件发送到 Telegram。当前已接入 GitHub，下一项接入是 rsyslog。syslog 的过滤、聚合和身份验证约定见 [接入设计](knowledge.md#syslog-接入设计)。
+本项目将不同来源的事件发送到 Telegram。当前支持 GitHub Webhook 和 rsyslog HTTPS 上报。syslog 的过滤、聚合和身份验证约定见 [接入设计](knowledge.md#syslog-接入设计)。
 
 [telegram-events-worker.mjs](<telegram-events-worker.mjs>) 是一个无第三方依赖的 Cloudflare Worker（ES Module）。它在 `POST /github` 接收 GitHub App 的签名 Webhook，筛选仓库与安装安全事件，并向 Telegram 发送告警和活动摘要。项目背景、故障排查经过和设计取舍见 [knowledge.md](<knowledge.md>)。
 
@@ -106,3 +106,32 @@ make -C telegram-events test coverage complexity mi
 ```
 
 覆盖率只统计 Worker 源码，要求行、分支和函数覆盖率各超过 50%。每个函数的 McCabe 圈复杂度上限为 10，认知复杂度上限为 15，整个模块的可维护性指数（MI）下限为 30。
+
+## 接入 rsyslog
+
+1. 在签发端用 `openssl rand -hex 32` 生成主密钥，把输出文本作为 Worker Secret `HMAC_SECRET`。将明文环境变量 `ALLOWED_IDENTITY` 配置为每行一个 ID，如 `tokyo-01`。使用不含空白和冒号的 ID。
+2. 在签发端运行下面的 Python 命令。提示输入时粘贴主密钥，输出的凭据仅分发到对应机器。可将参数替换为其他 ID。
+3. 配置 Durable Object 绑定 `SYSLOG_DIGEST`，指向本 Worker 导出的 `SyslogDigest`。在 Wrangler 配置中追加下面的绑定和迁移，保留已有迁移历史。
+4. 安装带 omhttp 的 rsyslog，将 [rsyslog 配置示例](rsyslog.conf.example) 放入 rsyslog 的配置目录并使用 `.conf` 后缀。替换域名和 `ID:TOKEN`，限制配置文件的读取权限，执行 `rsyslogd -N1` 验证后重新加载。请求通过 HTTPS POST 到 `/syslog`。
+5. 在一台测试机执行 `logger -p auth.info -t sudo -- "telegram-events test"`。有效记录返回 `200 Queued`，同一来源首条记录入队约 30 秒后发往 Telegram。窗口内按接收顺序排列，超出消息长度或单批 100 条时分批发送，单条过长的正文会截短。发送失败时保留该批并重试，有可能重复送达。
+
+```sh
+python3 - tokyo-01 <<'PYTHON'
+import getpass, hmac, sys
+identity = sys.argv[1]
+master = getpass.getpass("HMAC_SECRET: ").encode()
+print(identity + ":" + hmac.digest(master, identity.encode(), "sha256").hex())
+PYTHON
+```
+
+```toml
+[[durable_objects.bindings]]
+name = "SYSLOG_DIGEST"
+class_name = "SyslogDigest"
+
+[[migrations]]
+tag = "add-syslog-digest"
+new_sqlite_classes = ["SyslogDigest"]
+```
+
+GitHub 迁移时将 `gh` 开头的身份加入同一允许列表，用上述命令签发凭据，将冒号后的十六进制文本填入 GitHub App 的 Webhook secret。过渡期间 Worker 同时接受原 `WEBHOOK_SECRET`。确认新签名投递成功后删除旧 Secret。吊销机器时从名单中移除旧 ID，使用新 ID 换发凭据。

@@ -473,6 +473,123 @@ async function handleVerifiedEvent(event, body, env, log) {
   return dispatchEvent(event, payload, env, log);
 }
 
+const programs = new Set(['sshd-session', 'sudo', 'su', 'unix_chkpwd']);
+const levels = ['emerg', 'alert', 'crit', 'err', 'warning', 'notice', 'info', 'debug'];
+
+function identities(env) {
+  return new Set((env.ALLOWED_IDENTITY ?? '').split(/\r?\n/).filter(Boolean));
+}
+
+function hmacKey(secret, usage) {
+  return crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, [usage]);
+}
+
+async function githubSecrets(env) {
+  const keys = [];
+  if (env.WEBHOOK_SECRET) keys.push(env.WEBHOOK_SECRET);
+  if (!env.HMAC_SECRET) return keys;
+  const master = await hmacKey(env.HMAC_SECRET, 'sign');
+  for (const id of identities(env)) {
+    if (!id.startsWith('gh')) continue;
+    const mac = await crypto.subtle.sign('HMAC', master, encoder.encode(id));
+    keys.push(Array.from(new Uint8Array(mac), b => b.toString(16).padStart(2, '0')).join(''));
+  }
+  return keys;
+}
+
+async function syslogIdentity(request, env) {
+  const match = /^Bearer ([^:\s]+):([0-9a-f]{64})$/i.exec(request.headers.get('authorization'));
+  if (!match) return null;
+  const [, id, hex] = match;
+  if (id.length > 200) return null;
+  const signature = Uint8Array.from(hex.match(/../g), pair => parseInt(pair, 16));
+  const key = await hmacKey(env.HMAC_SECRET, 'verify');
+  const valid = await crypto.subtle.verify('HMAC', key, signature, encoder.encode(id));
+  const allowed = identities(env).has(id);
+  return valid && allowed ? id : null;
+}
+
+function syslogLine(record, severity) {
+  const time = /^(?:\d{4}-\d\d-\d\dT)?(\d\d:\d\d:\d\d)(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?$/.exec(record.time);
+  if (!time || typeof record.message !== 'string') return null;
+  const pid = String(record.pid ?? '-');
+  if (!/^(?:-|\d+)$/.test(pid)) return null;
+  return `${time[1]} ${record.program}(${pid}) [${levels[severity]}]: ${record.message.trimStart()}`;
+}
+
+async function handleSyslog(request, env) {
+  if (!env.HMAC_SECRET) return reply(503, 'Syslog configuration error');
+  const id = await syslogIdentity(request, env);
+  if (!id) return reply(401, 'Unauthorized');
+  const record = await request.json().catch(() => null);
+  if (!isObject(record)) return reply(400, 'Invalid record');
+  return queueSyslog(record, id, env);
+}
+
+async function queueSyslog(record, id, env) {
+  if (!/^[0-7]$/.test(String(record.severity))) return reply(400, 'Invalid severity');
+  const severity = Number(record.severity);
+  if (!programs.has(record.program) || severity > 6) return reply(200, 'Ignored');
+  const line = syslogLine(record, severity);
+  if (!line) return reply(400, 'Invalid record');
+  if (!env.SYSLOG_DIGEST) return reply(503, 'Syslog binding missing');
+  const stub = env.SYSLOG_DIGEST.get(env.SYSLOG_DIGEST.idFromName(id));
+  return stub.fetch('https://digest.internal/', { method: 'POST', body: JSON.stringify({ id, line }) });
+}
+
+export class SyslogDigest {
+  constructor(state, env) {
+    this.storage = state.storage;
+    this.env = env;
+  }
+
+  async fetch(request) {
+    const { id, line } = await request.json();
+    await this.storage.transaction(async tx => {
+      const now = Date.now();
+      let end = await tx.get('end');
+      if (!end || now >= end) end = now + 30000;
+      const seq = (await tx.get('sequence') ?? 0) + 1;
+      const key = 'row:' + String(seq).padStart(16, '0');
+      await tx.put({ end, sequence: seq, [key]: { id, end, line: truncate(line, TELEGRAM_TEXT_LIMIT) } });
+      if (await tx.getAlarm() === null) await tx.setAlarm(end);
+    });
+    return reply(200, 'Queued');
+  }
+
+  async alarm() {
+    const rows = await this.storage.list({ prefix: 'row:', limit: 100 });
+    if (!rows.size) return;
+    const first = rows.values().next().value;
+    if (Date.now() < first.end) {
+      await this.storage.setAlarm(first.end);
+      return;
+    }
+    const keys = [];
+    const lines = [];
+    let length = first.id.length + 20;
+    for (const [key, row] of rows) {
+      if (row.end !== first.end) break;
+      const line = truncate(row.line, TELEGRAM_TEXT_LIMIT - first.id.length - 20);
+      if (length + line.length + 1 > TELEGRAM_TEXT_LIMIT) break;
+      length += line.length + 1;
+      keys.push(key);
+      lines.push(line);
+    }
+    const text = [`${first.id} · ${lines.length} 条`, ...lines].join('\n');
+    const result = await sendTelegram(this.env, text, { event: 'syslog' });
+    if (!result.ok) {
+      await this.storage.setAlarm(Date.now() + 30000);
+      return;
+    }
+    await this.storage.transaction(async tx => {
+      await tx.delete(keys);
+      const pending = await tx.list({ prefix: 'row:', limit: 1 });
+      if (pending.size) await tx.setAlarm(pending.values().next().value.end);
+    });
+  }
+}
+
 async function handleGitHubWebhook(request, env) {
   const event = request.headers.get('x-github-event');
   const delivery = request.headers.get('x-github-delivery');
@@ -480,8 +597,8 @@ async function handleGitHubWebhook(request, env) {
     delivery: delivery && /^[a-f0-9-]{36}$/i.test(delivery) ? delivery : undefined,
     event: supportedEvents.has(event) ? event : 'other',
   };
-  const secret = env.WEBHOOK_SECRET;
-  if (typeof secret !== 'string' || !secret) {
+  const secrets = await githubSecrets(env);
+  if (!secrets.length) {
     console.error('webhook_secret_missing', log);
     return reply(500, 'Webhook configuration error');
   }
@@ -491,7 +608,8 @@ async function handleGitHubWebhook(request, env) {
     if (!signature) return reply(401, 'Missing signature');
 
     const body = await request.arrayBuffer();
-    if (!(await verifySignature(body, signature, secret))) return reply(401, 'Invalid signature');
+    const matches = await Promise.all(secrets.map(secret => verifySignature(body, signature, secret)));
+    if (!matches.includes(true)) return reply(401, 'Invalid signature');
     return await handleVerifiedEvent(event, body, env, log);
   } catch {
     console.error('webhook_unexpected_error', log);
@@ -501,8 +619,9 @@ async function handleGitHubWebhook(request, env) {
 
 export default {
   async fetch(request, env) {
-    if (new URL(request.url).pathname !== WEBHOOK_PATH) return reply(404, 'Not found');
+    const path = new URL(request.url).pathname;
+    if (![WEBHOOK_PATH, '/syslog'].includes(path)) return reply(404, 'Not found');
     if (request.method !== 'POST') return reply(405, 'Method not allowed', { allow: 'POST' });
-    return handleGitHubWebhook(request, env);
+    return path === '/syslog' ? handleSyslog(request, env) : handleGitHubWebhook(request, env);
   },
 };

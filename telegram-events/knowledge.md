@@ -44,7 +44,7 @@ URL 修复后，一次 Push 投递仍出现 `telegram_fetch_failed`。按当时�
 
 ## syslog 接入设计
 
-以下约定用于下一版实现。当前 Worker 仅开放 `POST /github`，使用 `WEBHOOK_SECRET` 验签。
+Worker 提供 `POST /syslog` 和 `POST /github` 两个入口。
 
 各服务器的 rsyslog 将程序名为 `sshd-session`、`sudo`、`su`、`unix_chkpwd` 且严重级别为 info 或更高（数值 0–6）的记录逐条通过 HTTPS 发往 `POST /syslog`。Worker 复核相同条件，保留时间、程序名、PID、级别和消息原文，包括 SSH 认证成功和失败记录。
 
@@ -62,4 +62,4 @@ tokyo-01 · 2 条
 - 每台机器仅配置自己的长效 `id:token`，通过 HTTPS 认证头发送。Worker 按冒号分割凭据，直接使用请求中的 ID。管理员给 GitHub 分配小写 `gh` 开头的 ID，给机器分配其他 ID。syslog 入口不添加或限制前缀。
 - 对格式有效的请求，Worker 总是计算 HMAC、恒时比较两个 32 字节值并检查允许列表，最后统一判定。名单外的 ID 和名单内但 Token 错误的 ID 都完成相同操作，返回相同的 401 和正文。
 - 单台机器凭据泄露时，从允许列表移除旧 ID，加入新 ID，并给机器换发凭据。相同主密钥会为相同 ID 派生相同 Token，因此已泄露的 ID 应永久停用。
-- GitHub 侧计划用获准的 `gh` 身份派生 Webhook secret，将派生值的十六进制文本填入 GitHub App。Worker 用相同文本验证 `X-Hub-Signature-256` 对原始请求体的签名。切换时先兼容新旧 secret，确认新签名的投递成功后再移除旧 secret。
+- GitHub 侧用获准的 `gh` 身份派生 Webhook secret，将派生值的十六进制文本填入 GitHub App。Worker 用相同文本验证 `X-Hub-Signature-256` 对原始请求体的签名。切换时先兼容新旧 secret，确认新签名的投递成功后再移除旧 secret。

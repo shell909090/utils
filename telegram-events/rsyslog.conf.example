@@ -1,0 +1,17 @@
+module(load="omhttp")
+
+template(name="telegramEvent" type="list" option.jsonf="on") {
+    property(outname="time" name="timereported" dateFormat="rfc3339" format="jsonf")
+    property(outname="program" name="programname" format="jsonf")
+    property(outname="pid" name="procid" format="jsonf")
+    property(outname="severity" name="syslogseverity" format="jsonf")
+    property(outname="message" name="msg" format="jsonf")
+}
+
+if ($programname == "sshd-session" or $programname == "sudo" or
+    $programname == "su" or $programname == "unix_chkpwd") and $syslogseverity <= 6 then {
+    action(type="omhttp" server="WORKER_HOST" serverport="443" useHttps="on"
+           restpath="syslog" template="telegramEvent"
+           httpheaderkey="Authorization" httpheadervalue="Bearer ID:TOKEN"
+           queue.type="LinkedList")
+}

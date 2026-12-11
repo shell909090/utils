@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import test from 'node:test';
-import worker, { ActivityDigest } from './telegram-events-worker.mjs';
+import worker, { ActivityDigest, SyslogDigest } from './telegram-events-worker.mjs';
 
 const env = { WEBHOOK_SECRET: 'test-secret', TG_CHAT_ID: '42', TG_BOT_TOKEN: '123:test' };
 
@@ -139,4 +139,67 @@ test('PRs targeting main trigger file inspection and immediate workflow alerts',
   });
   assert.equal(result.status, 200);
   assert.match(JSON.parse(fetch.mock.calls.at(-1).arguments[1].body).text, /敏感文件：.github\/workflows\/build.yml/);
+});
+
+const sysEnv = { ...env, HMAC_SECRET: 'test master', ALLOWED_IDENTITY: 'tokyo-01\ngh-main' };
+const tokenFor = id => createHmac('sha256', sysEnv.HMAC_SECRET).update(id).digest('hex');
+const record = { time: '2026-12-11T22:21:03+08:00', program: 'sshd-session', pid: 123, severity: '6', message: ' Accepted publickey' };
+
+function submitSyslog(payload, id, token, bindings = sysEnv) {
+  return worker.fetch(new Request('https://worker.test/syslog', {
+    method: 'POST', headers: { authorization: `Bearer ${id}:${token}` }, body: JSON.stringify(payload),
+  }), bindings);
+}
+
+test('syslog rejects unknown identities and incorrect tokens identically', async () => {
+  for (const [id, token] of [['tokyo-01', tokenFor('other')], ['other', tokenFor('other')]]) {
+    const response = await submitSyslog(record, id, token);
+    assert.equal(response.status, 401);
+    assert.equal(await response.text(), 'Unauthorized');
+  }
+  for (const payload of [{ ...record, severity: 7 }, { ...record, program: 'cron' }]) {
+    assert.equal(await (await submitSyslog(payload, 'tokyo-01', tokenFor('tokyo-01'))).text(), 'Ignored');
+  }
+});
+
+test('GitHub accepts only allowed gh-derived keys and the legacy migration secret', async () => {
+  for (const [secret, status] of [[tokenFor('gh-main'), 200], [env.WEBHOOK_SECRET, 200],
+    [tokenFor('tokyo-01'), 401], [tokenFor('gh-removed'), 401]]) {
+    assert.equal((await delivery('ping', {}, secret, sysEnv)).status, status);
+  }
+});
+
+test('syslog sends ordered records in fixed windows identified by the authenticated source', async t => {
+  const values = new Map();
+  let alarm = null;
+  let now = 100000;
+  t.mock.method(Date, 'now', () => now);
+  const storage = {
+    transaction: fn => fn(storage), get: key => values.get(key),
+    put: obj => Object.entries(obj).forEach(([key, value]) => values.set(key, value)),
+    delete: keys => keys.forEach(key => values.delete(key)),
+    list: ({ prefix, limit }) => new Map([...values].filter(([key]) => key.startsWith(prefix)).slice(0, limit)),
+    getAlarm: () => alarm, setAlarm: time => { alarm = time; },
+  };
+  const instance = new SyslogDigest({ storage }, sysEnv);
+  const namespace = { idFromName: id => id, get: id => {
+    assert.equal(id, 'tokyo-01');
+    return { fetch: (url, options) => instance.fetch(new Request(url, options)) };
+  } };
+  const post = message => submitSyslog({ ...record, hostname: 'other', message }, 'tokyo-01', tokenFor('tokyo-01'),
+    { ...sysEnv, SYSLOG_DIGEST: namespace });
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+  assert.equal(await (await post('Accepted publickey')).text(), 'Queued');
+  now += 29000;
+  await post('Failed password');
+  assert.equal(alarm, 130000);
+  now += 2000;
+  await post('Next window');
+  await instance.alarm();
+  const body = JSON.parse(fetch.mock.calls[0].arguments[1].body);
+  assert.equal(body.text, 'tokyo-01 · 2 条\n22:21:03 sshd-session(123) [info]: Accepted publickey\n22:21:03 sshd-session(123) [info]: Failed password');
+  assert.equal(alarm, 161000);
+  now = alarm;
+  await instance.alarm();
+  assert.match(JSON.parse(fetch.mock.calls[1].arguments[1].body).text, /tokyo-01 · 1 条.*Next window/s);
 });
