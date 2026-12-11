@@ -191,15 +191,14 @@ test('syslog sends ordered records in fixed windows identified by the authentica
   const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
   assert.equal(await (await post('Accepted publickey')).text(), 'Queued');
   now += 29000;
-  await post('Failed password');
+  await post('Failed password </pre> &');
   assert.equal(alarm, 130000);
   now += 2000;
   await post('Next window');
   await instance.alarm();
   const body = JSON.parse(fetch.mock.calls[0].arguments[1].body);
-  assert.equal(body.text, 'Syslog · tokyo-01 · 2 条\n22:21:03 sshd-session(123) [info]: Accepted publickey\n22:21:03 sshd-session(123) [info]: Failed password');
-  const offset = body.text.indexOf('\n') + 1;
-  assert.deepEqual(body.entities, [{ type: 'blockquote', offset, length: body.text.length - offset }]);
+  assert.equal(body.parse_mode, 'HTML');
+  assert.equal(body.text, '<pre>Syslog · tokyo-01 · 2 条\n22:21:03 sshd-session(123) [info]: Accepted publickey\n22:21:03 sshd-session(123) [info]: Failed password &lt;/pre&gt; &amp;</pre>');
   assert.equal(alarm, 161000);
   now = alarm;
   await instance.alarm();

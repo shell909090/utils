@@ -576,11 +576,13 @@ export class SyslogDigest {
       lines.push(line);
     }
     const header = `Syslog · ${first.id} · ${lines.length} 条\n`;
-    const logs = lines.join('\n');
-    const message = {
-      text: header + logs,
-      entities: [{ type: 'blockquote', offset: header.length, length: logs.length }],
-    };
+    const escaped = (header + lines.join('\n'))
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&#39;');
+    const message = { text: `<pre>${escaped}</pre>`, parse_mode: 'HTML' };
     const result = await sendTelegram(this.env, message, { event: 'syslog' });
     if (!result.ok) {
       await this.storage.setAlarm(Date.now() + 30000);
