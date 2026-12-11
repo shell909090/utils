@@ -3,9 +3,9 @@ import { createHmac } from 'node:crypto';
 import test from 'node:test';
 import worker, { ActivityDigest, SyslogDigest } from './telegram-events-worker.mjs';
 
-const env = { WEBHOOK_SECRET: 'test-secret', TG_CHAT_ID: '42', TG_BOT_TOKEN: '123:test' };
+const env = { HMAC_SECRET: 'test master', ALLOWED_IDENTITY: 'gh-main', TG_CHAT_ID: '42', TG_BOT_TOKEN: '123:test' };
 
-function delivery(event, payload, secret = env.WEBHOOK_SECRET, bindings = env) {
+function delivery(event, payload, secret = tokenFor('gh-main'), bindings = env) {
   const body = JSON.stringify(payload);
   const mac = createHmac('sha256', secret).update(body).digest('hex');
   return worker.fetch(new Request('https://worker.test/github', {
@@ -116,7 +116,7 @@ test('ordinary pushes aggregate and a force push bypasses the digest', async t =
   }) };
   const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
   const payload = { ref: 'refs/heads/main', repository: { full_name: 'org/app', default_branch: 'main' } };
-  const push = p => delivery('push', p, env.WEBHOOK_SECRET, { ...env, ACTIVITY_DIGEST: namespace });
+  const push = p => delivery('push', p, tokenFor('gh-main'), { ...env, ACTIVITY_DIGEST: namespace });
   await push(payload);
   await push(payload);
   assert.ok(alarm);
@@ -162,10 +162,10 @@ test('syslog rejects unknown identities and incorrect tokens identically', async
   }
 });
 
-test('GitHub accepts only allowed gh-derived keys and the legacy migration secret', async () => {
-  for (const [secret, status] of [[tokenFor('gh-main'), 200], [env.WEBHOOK_SECRET, 200],
+test('GitHub accepts only allowed gh-derived keys even when a legacy secret remains configured', async () => {
+  for (const [secret, status] of [[tokenFor('gh-main'), 200], ['old-secret', 401],
     [tokenFor('tokyo-01'), 401], [tokenFor('gh-removed'), 401]]) {
-    assert.equal((await delivery('ping', {}, secret, sysEnv)).status, status);
+    assert.equal((await delivery('ping', {}, secret, { ...sysEnv, WEBHOOK_SECRET: 'old-secret' })).status, status);
   }
 });
 
@@ -197,9 +197,11 @@ test('syslog sends ordered records in fixed windows identified by the authentica
   await post('Next window');
   await instance.alarm();
   const body = JSON.parse(fetch.mock.calls[0].arguments[1].body);
-  assert.equal(body.text, 'tokyo-01 · 2 条\n22:21:03 sshd-session(123) [info]: Accepted publickey\n22:21:03 sshd-session(123) [info]: Failed password');
+  assert.equal(body.text, 'Syslog · tokyo-01 · 2 条\n22:21:03 sshd-session(123) [info]: Accepted publickey\n22:21:03 sshd-session(123) [info]: Failed password');
+  const offset = body.text.indexOf('\n') + 1;
+  assert.deepEqual(body.entities, [{ type: 'blockquote', offset, length: body.text.length - offset }]);
   assert.equal(alarm, 161000);
   now = alarm;
   await instance.alarm();
-  assert.match(JSON.parse(fetch.mock.calls[1].arguments[1].body).text, /tokyo-01 · 1 条.*Next window/s);
+  assert.match(JSON.parse(fetch.mock.calls[1].arguments[1].body).text, /Syslog · tokyo-01 · 1 条.*Next window/s);
 });

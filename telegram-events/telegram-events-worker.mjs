@@ -486,7 +486,6 @@ function hmacKey(secret, usage) {
 
 async function githubSecrets(env) {
   const keys = [];
-  if (env.WEBHOOK_SECRET) keys.push(env.WEBHOOK_SECRET);
   if (!env.HMAC_SECRET) return keys;
   const master = await hmacKey(env.HMAC_SECRET, 'sign');
   for (const id of identities(env)) {
@@ -576,8 +575,13 @@ export class SyslogDigest {
       keys.push(key);
       lines.push(line);
     }
-    const text = [`${first.id} · ${lines.length} 条`, ...lines].join('\n');
-    const result = await sendTelegram(this.env, text, { event: 'syslog' });
+    const header = `Syslog · ${first.id} · ${lines.length} 条\n`;
+    const logs = lines.join('\n');
+    const message = {
+      text: header + logs,
+      entities: [{ type: 'blockquote', offset: header.length, length: logs.length }],
+    };
+    const result = await sendTelegram(this.env, message, { event: 'syslog' });
     if (!result.ok) {
       await this.storage.setAlarm(Date.now() + 30000);
       return;
@@ -599,7 +603,7 @@ async function handleGitHubWebhook(request, env) {
   };
   const secrets = await githubSecrets(env);
   if (!secrets.length) {
-    console.error('webhook_secret_missing', log);
+    console.error('github_auth_unconfigured', log);
     return reply(500, 'Webhook configuration error');
   }
 

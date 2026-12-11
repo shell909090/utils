@@ -51,7 +51,7 @@ Worker 提供 `POST /syslog` 和 `POST /github` 两个入口。
 Worker 按验证通过的来源 ID 聚合。每个来源的第一条记录开启固定的 30 秒窗口，后续记录加入同一批，窗口到期即发送。Telegram 标题显示来源 ID 和条数，正文每行一条，例如：
 
 ```text
-tokyo-01 · 2 条
+Syslog · tokyo-01 · 2 条
 22:21:03 sshd-session(807185) [info]: Accepted publickey for shell from 192.168.34.165 port 49870 ssh2: ECDSA SHA256:4Qw57wOqjKh3rB5SY5IvbMEskGoQR65/IMuEzbI+3zM
 22:21:09 sudo(807210) [info]: shell : TTY=pts/0 ; PWD=/home/shell ; USER=root ; COMMAND=/usr/bin/id
 ```
@@ -62,4 +62,4 @@ tokyo-01 · 2 条
 - 每台机器仅配置自己的长效 `id:token`，通过 HTTPS 认证头发送。Worker 按冒号分割凭据，直接使用请求中的 ID。管理员给 GitHub 分配小写 `gh` 开头的 ID，给机器分配其他 ID。syslog 入口不添加或限制前缀。
 - 对格式有效的请求，Worker 总是计算 HMAC、恒时比较两个 32 字节值并检查允许列表，最后统一判定。名单外的 ID 和名单内但 Token 错误的 ID 都完成相同操作，返回相同的 401 和正文。
 - 单台机器凭据泄露时，从允许列表移除旧 ID，加入新 ID，并给机器换发凭据。相同主密钥会为相同 ID 派生相同 Token，因此已泄露的 ID 应永久停用。
-- GitHub 侧用获准的 `gh` 身份派生 Webhook secret，将派生值的十六进制文本填入 GitHub App。Worker 用相同文本验证 `X-Hub-Signature-256` 对原始请求体的签名。切换时先兼容新旧 secret，确认新签名的投递成功后再移除旧 secret。
+- GitHub 侧用获准的 `gh` 身份派生 Webhook secret，将派生值的十六进制文本填入 GitHub App。Worker 用相同文本验证 `X-Hub-Signature-256` 对原始请求体的签名。迁移期间曾兼容独立的 Webhook secret。完成新签名投递验证后，Worker 已移除此兼容路径。
