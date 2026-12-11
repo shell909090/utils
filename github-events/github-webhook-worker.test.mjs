@@ -30,31 +30,36 @@ test('sends a push summary and retries once after a 503', async (t) => {
     return Response.json({ ok: status === 200 }, { status });
   });
   const result = await delivery('push', {
-    sender: { login: 'alice' }, ref: 'refs/heads/main',
+    sender: { login: 'alice' }, ref: 'refs/heads/main', forced: true, repository: { full_name: 'org/repo' },
+    before: '12345678', after: 'abcdef1', compare: 'https://github.com/org/repo/compare/12345678...abcdef1',
     head_commit: { id: 'abcdef1', message: 'Fix parsing\nDetails' },
   });
   assert.equal(result.status, 200);
   assert.equal(messages.length, 2);
   assert.deepEqual(messages[0], messages[1]);
-  assert.match(messages[0].text, /操作者：alice/);
-  assert.match(messages[0].text, /分支：main/);
-  assert.match(messages[0].text, /头提交：abcdef1 Fix parsing\n/);
+  assert.equal(messages[0].text, 'Force Push · alice → org/repo:main · 1 个提交\n1234567 → abcdef1\nabcdef1 Fix parsing');
+  assert.equal(messages[0].entities[1].url, 'https://github.com/org/repo/commit/abcdef1');
 });
 
 test('formats opened PRs with source, target and files link', async (t) => {
-  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }));
+  const fetch = t.mock.method(globalThis, 'fetch', async url => url.startsWith('https://api.github.com/')
+    ? Response.json([{ sha: 'abcdef12', commit: { message: '更新' }, html_url: 'https://github.com/fork/project/commit/abcdef12' }])
+    : Response.json({ ok: true }));
   const result = await delivery('pull_request', {
     action: 'opened', number: 7, repository: { full_name: 'org/project' },
     pull_request: {
-      merged: true, base: { ref: 'main' }, head: { ref: 'feature' },
+      title: '更新🚀', base: { ref: 'main', sha: '12345678' }, head: { ref: 'feature', sha: 'abcdef12', repo: { full_name: 'fork/project' } },
       html_url: 'https://github.com/org/project/pull/7',
     },
   });
   assert.equal(result.status, 200);
-  const { text } = JSON.parse(fetch.mock.calls[0].arguments[1].body);
-  assert.match(text, /Pull Request #7（opened）/);
-  assert.match(text, /源仓库未知:feature → org\/project:main/);
-  assert.ok(text.endsWith('https://github.com/org/project/pull/7/files'));
+  const { text, entities } = JSON.parse(fetch.mock.calls.at(-1).arguments[1].body);
+  assert.equal(text, 'PR Opened · 未知\nfork/project:feature → org/project:main\n1234567 → abcdef1\n#7 更新🚀\nabcdef1 更新');
+  assert.deepEqual(entities.map(e => [text.slice(e.offset, e.offset + e.length), e.url]), [
+    ['1234567 → abcdef1', 'https://github.com/org/project/pull/7/files'],
+    ['#7 更新🚀', 'https://github.com/org/project/pull/7'],
+    ['abcdef1', 'https://github.com/fork/project/commit/abcdef12'],
+  ]);
 });
 
 test('returns 502 without retrying a subrequest limit error', async (t) => {
@@ -133,5 +138,5 @@ test('PRs targeting main trigger file inspection and immediate workflow alerts',
     pull_request: { number: 12, base: { ref: 'main' } },
   });
   assert.equal(result.status, 200);
-  assert.match(JSON.parse(fetch.mock.calls[1].arguments[1].body).text, /敏感文件：.github\/workflows\/build.yml/);
+  assert.match(JSON.parse(fetch.mock.calls.at(-1).arguments[1].body).text, /敏感文件：.github\/workflows\/build.yml/);
 });

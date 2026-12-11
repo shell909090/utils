@@ -43,7 +43,7 @@ function field(value, max = 180, fallback = '未知') {
 
 function sha(value) {
   if (typeof value !== 'string' || !/^[a-f0-9]{7,64}$/i.test(value)) return '未知';
-  return /^0+$/.test(value) ? '无' : value.slice(0, 12);
+  return /^0+$/.test(value) ? '无' : value.slice(0, 7);
 }
 
 function githubUrl(value) {
@@ -57,87 +57,78 @@ function githubUrl(value) {
   return null;
 }
 
-function refLabel(ref) {
-  if (typeof ref === 'string' && ref.startsWith('refs/heads/')) return `分支：${field(ref.slice(11))}`;
-  if (typeof ref === 'string' && ref.startsWith('refs/tags/')) return `标签：${field(ref.slice(10))}`;
-  return `引用：${field(ref)}`;
+function linked(text, url) {
+  return { text, url: githubUrl(url)?.href };
 }
 
-function commitLine(label, commit, fallbackSha) {
-  const firstLine = typeof commit.message === 'string' ? commit.message.split(/\r?\n/, 1)[0] : null;
-  return `${label}：${sha(commit.id ?? fallbackSha)} ${field(firstLine, 260, '（无摘要）')}`;
-}
-
-function pushAction({ deleted, created, forced }) {
-  if (deleted === true) return '删除引用';
-  if (created === true) return '创建引用';
-  if (forced === true) return '强制推送';
-  return '更新引用';
-}
-
-function pushText(payload, actor, repo) {
-  const action = pushAction(payload);
-  const lines = [
-    `GitHub 安全提醒：Push（${action}）`,
-    `操作者：${actor}`,
-    `仓库：${repo}`,
-    refLabel(payload.ref),
-    `变更范围：${sha(payload.before)} → ${sha(payload.after)}`,
-  ];
-  if (payload.deleted === true) {
-    lines.push('提交：删除引用，无新提交');
-  } else {
-    const head = isObject(payload.head_commit) ? payload.head_commit : null;
-    const commits = Array.isArray(payload.commits) ? payload.commits : [];
-    const recentCommits = commits.slice(-4)
-      .filter((commit) => isObject(commit) && (!head?.id || commit.id !== head.id))
-      .slice(-3);
-    lines.push(
-      head ? commitLine('头提交', head, payload.after) : '头提交：Webhook 未提供',
-      `Webhook 中的提交数：${commits.length}`,
-      ...recentCommits.map((commit) => commitLine('提交', commit)),
-    );
+function message(lines) {
+  const entities = [];
+  let text = '';
+  for (const parts of lines) {
+    if (text) text += '\n';
+    for (const part of parts) {
+      if (part.url) entities.push({ type: 'text_link', offset: text.length, length: part.text.length, url: part.url });
+      text += part.text ?? part;
+    }
   }
-  lines.push(`对比链接：${githubUrl(payload.compare)?.href ?? '不可用'}`);
-  return lines.join('\n');
+  const clipped = truncate(text, TELEGRAM_TEXT_LIMIT);
+  return { text: clipped, entities: entities.filter(e => e.offset + e.length <= clipped.length) };
 }
 
-function prHeading(payload, pr) {
-  const number = pr.number ?? payload.number;
-  const label = Number.isSafeInteger(number) && number > 0 ? ` #${number}` : '';
-  const action = payload.action === 'closed' && pr.merged === true
-    ? 'merged（已合并）' : field(payload.action, 60);
-  return `GitHub 安全提醒：Pull Request${label}（${action}）`;
+function commitRow(id, title, url) {
+  return [linked(sha(id), url), ' ' + field(title?.split('\n', 1)[0], 260, '（无摘要）')];
+}
+
+function pushAction(p) {
+  if (p.deleted) return 'Push (delete)';
+  if (p.created) return 'Push (create)';
+  return p.forced ? 'Force Push' : 'Push';
+}
+
+function pushText(p, actor, repo) {
+  const commits = Array.isArray(p.commits) ? p.commits.filter(isObject) : [];
+  if (p.head_commit?.id && !commits.some(c => c.id === p.head_commit.id)) commits.push(p.head_commit);
+  const ref = field(p.ref).replace(/^refs\/heads\//, '');
+  return message([
+    [`${pushAction(p)} · ${actor} → ${repo}:${ref} · ${commits.length} 个提交`],
+    [linked(`${sha(p.before)} → ${sha(p.after)}`, p.compare)],
+    ...commits.slice(0, 100).map(c => commitRow(c.id, c.message, c.url ?? `https://github.com/${repo}/commit/${c.id}`)),
+  ]);
 }
 
 function prBranch(branch, fallbackRepo) {
   return `${field(branch?.repo?.full_name, 180, fallbackRepo)}:${field(branch?.ref)}`;
 }
 
-function prLinks(pr) {
-  const url = githubUrl(pr.html_url);
-  const diff = url && /^\/[^/]+\/[^/]+\/pull\/[1-9][0-9]*\/?$/.test(url.pathname)
-    ? new URL(`${url.pathname.replace(/\/$/, '')}/files`, url.origin).href : '不可用';
-  return [
-    `PR 链接：${url?.href ?? '不可用'}`,
-    `对比链接（Files changed）：${diff}`,
-  ];
+async function commitRows(p, env) {
+  const number = p.pull_request.number ?? p.number;
+  const repo = p.repository?.full_name;
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isSafeInteger(number)) return [['提交列表暂不可用']];
+  const headers = { 'User-Agent': 'github-events-worker' };
+  if (env.GITHUB_TOKEN) headers.Authorization = 'Bearer ' + env.GITHUB_TOKEN;
+  try {
+    const response = await fetch(`https://api.github.com/repos/${repo}/pulls/${number}/commits?per_page=100`,
+      { headers, signal: AbortSignal.timeout(2000), redirect: 'error' });
+    if (!response.ok) return [['提交列表暂不可用']];
+    const commits = await response.json();
+    return commits.map(c => commitRow(c.sha, c.commit.message, c.html_url));
+  } catch {
+    return [['提交列表暂不可用']];
+  }
 }
 
-function prText(payload, actor, repo) {
-  const pr = payload.pull_request;
-  if (!isObject(pr)) return null;
-  // A PR webhook carries head/base SHAs, not individual commit messages.
-  return [
-    prHeading(payload, pr),
-    `操作者：${actor}`,
-    `仓库：${repo}`,
-    `分支：${prBranch(pr.head, '源仓库未知')} → ${prBranch(pr.base, repo)}`,
-    `标题：${field(pr.title, 260, '（无标题）')}`,
-    `提交：base ${sha(pr.base?.sha)} → head ${sha(pr.head?.sha)}`,
-    ...(Number.isSafeInteger(pr.commits) && pr.commits >= 0 ? [`提交数：${pr.commits}`] : []),
-    ...prLinks(pr),
-  ].join('\n');
+async function prText(p, env, actor, repo, risk) {
+  const pr = p.pull_request;
+  const url = githubUrl(pr.html_url);
+  const action = { opened: 'Opened', reopened: 'Reopened', synchronize: 'Updated', edited: 'Edited' }[p.action];
+  const rows = await commitRows(p, env);
+  return message([
+    [`PR ${action} · ${actor}`, risk ? ` · ⚠ ${risk}` : ''],
+    [`${prBranch(pr.head, '源仓库未知')} → ${prBranch(pr.base, repo)}`],
+    [linked(`${sha(pr.base?.sha)} → ${sha(pr.head?.sha)}`, url && url.origin + url.pathname.replace(/\/$/, '') + '/files')],
+    [linked(`#${pr.number ?? p.number} ${field(pr.title, 260, '（无标题）')}`, url?.href)],
+    ...rows,
+  ]);
 }
 
 // Map runtime errors to fixed labels. Never emit raw exception text or URLs.
@@ -225,7 +216,7 @@ async function sendTelegram(env, text, log) {
   const url = `https://api.telegram.org/bot${token}/sendMessage`;
   const body = JSON.stringify({
     chat_id: chatId,
-    text: truncate(text, TELEGRAM_TEXT_LIMIT),
+    ...(typeof text === 'string' ? { text: truncate(text, TELEGRAM_TEXT_LIMIT) } : text),
     link_preview_options: { is_disabled: true },
     // No parse_mode: send GitHub fields as plain text.
   });
@@ -366,7 +357,7 @@ export class ActivityDigest {
   async fetch(request) {
     const line = await request.text();
     if (new URL(request.url).pathname === '/pr') {
-      return this.state.blockConcurrencyWhile(() => this.firstPrAlert(line));
+      return this.state.blockConcurrencyWhile(() => this.firstPrAlert(JSON.parse(line)));
     }
     await this.storage.transaction(async tx => {
       const count = await tx.get(line) ?? 0;
@@ -433,27 +424,26 @@ async function activityEvent(event, p, env, log, actor, repo) {
     if (urgentPush(p) || !env.ACTIVITY_DIGEST) return sendTelegram(env, pushText(p, actor, repo), log);
     return digest(env, [repo, actor, 'Push', field(p.ref)].join(' · '));
   }
-  const text = prText(p, actor, repo);
-  if (!text) return reply(400, 'Missing or invalid pull_request');
+  if (!isObject(p.pull_request)) return reply(400, 'Missing or invalid pull_request');
   if (!['opened', 'reopened', 'synchronize', 'edited'].includes(p.action)) return reply(200, 'Ignored action');
-  return handlePrActivity(p, env, log, text, actor, repo);
+  return handlePrActivity(p, env, log, actor, repo);
 }
 
-async function handlePrActivity(p, env, log, text, actor, repo) {
+async function handlePrActivity(p, env, log, actor, repo) {
   if (p.action === 'edited' && !p.changes?.base) return reply(200, 'Ignored action');
   if (importantBranch(p.pull_request.base?.ref, p.repository)) {
     const risk = await prFileRisk(p, env);
-    if (risk) return sendPrRisk(p, env, log, text + '\n' + risk, risk);
+    if (risk) return sendPrRisk(p, env, log, await prText(p, env, actor, repo, risk), risk);
   }
   if (!['opened', 'reopened'].includes(p.action)) return reply(200, 'Ignored action');
-  if (!env.ACTIVITY_DIGEST) return sendTelegram(env, text, log);
+  if (!env.ACTIVITY_DIGEST) return sendTelegram(env, await prText(p, env, actor, repo), log);
   return digest(env, [repo, actor, 'PR', field(p.pull_request.html_url, 220)].join(' · '));
 }
 
 async function sendPrRisk(p, env, log, text, risk) {
   if (!env.ACTIVITY_DIGEST || risk === '文件待核实') return sendTelegram(env, text, log);
   const id = env.ACTIVITY_DIGEST.idFromName('pr:' + p.pull_request.html_url);
-  return env.ACTIVITY_DIGEST.get(id).fetch('https://digest.internal/pr', { method: 'POST', body: text });
+  return env.ACTIVITY_DIGEST.get(id).fetch('https://digest.internal/pr', { method: 'POST', body: JSON.stringify(text) });
 }
 
 async function dispatchEvent(event, p, env, log) {
