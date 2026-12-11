@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import test from 'node:test';
-import worker, { ActivityDigest } from './github-webhook-worker.mjs';
+import worker, { ActivityDigest } from './telegram-events-worker.mjs';
 
 const env = { WEBHOOK_SECRET: 'test-secret', TG_CHAT_ID: '42', TG_BOT_TOKEN: '123:test' };
 

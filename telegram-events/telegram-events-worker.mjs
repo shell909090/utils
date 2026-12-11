@@ -104,7 +104,7 @@ async function commitRows(p, env) {
   const number = p.pull_request.number ?? p.number;
   const repo = p.repository?.full_name;
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isSafeInteger(number)) return [['提交列表暂不可用']];
-  const headers = { 'User-Agent': 'github-events-worker' };
+  const headers = { 'User-Agent': 'telegram-events-worker' };
   if (env.GITHUB_TOKEN) headers.Authorization = 'Bearer ' + env.GITHUB_TOKEN;
   try {
     const response = await fetch(`https://api.github.com/repos/${repo}/pulls/${number}/commits?per_page=100`,
@@ -400,7 +400,7 @@ async function prFileRisk(p, env) {
 }
 
 async function inspectPrFiles(name, number, env) {
-  const headers = { 'User-Agent': 'github-events-worker', Accept: 'application/vnd.github+json' };
+  const headers = { 'User-Agent': 'telegram-events-worker', Accept: 'application/vnd.github+json' };
   if (env.GITHUB_TOKEN) headers.Authorization = 'Bearer ' + env.GITHUB_TOKEN;
   const signal = AbortSignal.timeout(2500);
   try {

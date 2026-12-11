@@ -1,6 +1,8 @@
-# GitHub 仓库活动通知 → Telegram
+# telegram-events
 
-[github-webhook-worker.mjs](<github-webhook-worker.mjs>) 是一个无第三方依赖的 Cloudflare Worker（ES Module）。它在 `POST /github` 接收 GitHub App 的签名 Webhook，筛选仓库与安装安全事件，并向 Telegram 发送告警和活动摘要。项目背景、故障排查经过和设计取舍见 [knowledge.md](<knowledge.md>)。
+本项目将不同来源的事件发送到 Telegram。当前已接入 GitHub，下一项接入是 rsyslog。syslog 的过滤、聚合和身份验证约定见 [接入设计](knowledge.md#syslog-接入设计)。
+
+[telegram-events-worker.mjs](<telegram-events-worker.mjs>) 是一个无第三方依赖的 Cloudflare Worker（ES Module）。它在 `POST /github` 接收 GitHub App 的签名 Webhook，筛选仓库与安装安全事件，并向 Telegram 发送告警和活动摘要。项目背景、故障排查经过和设计取舍见 [knowledge.md](<knowledge.md>)。
 
 ## 1. 准备 Telegram Bot
 
@@ -10,7 +12,7 @@
 
 ## 2. 配置并部署 Cloudflare Worker
 
-在 Cloudflare Dashboard 打开现有 Worker（或创建一个），用 [Worker 脚本](<github-webhook-worker.mjs>) 替换代码，并为实际部署的环境配置以下三个 **Secret**：
+在 Cloudflare Dashboard 打开现有 Worker（或创建一个），用 [Worker 脚本](<telegram-events-worker.mjs>) 替换代码，并为实际部署的环境配置以下三个 **Secret**：
 
 | Secret | 填什么 |
 | --- | --- |
@@ -100,7 +102,7 @@ new_sqlite_classes = ["ActivityDigest"]
 从仓库根目录运行以下命令。四个目标也可单独执行，首次运行静态检查会通过 npm 安装工具。
 
 ```sh
-make -C github-events test coverage complexity mi
+make -C telegram-events test coverage complexity mi
 ```
 
 覆盖率只统计 Worker 源码，要求行、分支和函数覆盖率各超过 50%。每个函数的 McCabe 圈复杂度上限为 10，认知复杂度上限为 15，整个模块的可维护性指数（MI）下限为 30。

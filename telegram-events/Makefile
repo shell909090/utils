@@ -1,4 +1,4 @@
-WORKER := github-webhook-worker.mjs
+WORKER := telegram-events-worker.mjs
 TESTS := $(wildcard *.test.mjs)
 TOOLS := .quality-tools
 

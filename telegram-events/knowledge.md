@@ -1,6 +1,6 @@
-# GitHub 仓库活动通知项目说明
+# telegram-events 项目说明
 
-本文记录为什么搭建这个监控、排查时确认了什么，以及脚本如何演进。部署操作见 [README.md](<README.md>)，实现见 [github-webhook-worker.mjs](<github-webhook-worker.mjs>)。
+本文记录为什么搭建这个监控、排查时确认了什么，以及脚本如何演进。部署操作见 [README.md](<README.md>)，实现见 [telegram-events-worker.mjs](<telegram-events-worker.mjs>)。
 
 ## 起点：给仓库活动加一条独立通知渠道
 
@@ -41,3 +41,25 @@ URL 修复后，一次 Push 投递仍出现 `telegram_fetch_failed`。按当时�
 监控范围也扩展到了协作者权限、仓库可见性和所有权、分支保护、规则集及安全功能。安装被暂停、卸载或仓库移出安装范围时，Telegram 会提示监控覆盖发生变化。PR 的文件风险判断使用 GitHub API，私有仓库需要单独配置可读凭据。完整的通知条件、权限和部署步骤见 [README.md](README.md)。
 
 本次本地复测通过 14 个测试。Worker 的行、分支和函数覆盖率分别为 89.77%、61.60% 和 88.41%，函数最高 McCabe 圈复杂度为 10，最高认知复杂度为 9，模块 MI 为 97.197。本次验证使用模拟投递和 Telegram 响应，当前版本的实网投递仍待部署后核对。
+
+## syslog 接入设计
+
+以下约定用于下一版实现。当前 Worker 仅开放 `POST /github`，使用 `WEBHOOK_SECRET` 验签。
+
+各服务器的 rsyslog 将程序名为 `sshd-session`、`sudo`、`su`、`unix_chkpwd` 且严重级别为 info 或更高（数值 0–6）的记录逐条通过 HTTPS 发往 `POST /syslog`。Worker 复核相同条件，保留时间、程序名、PID、级别和消息原文，包括 SSH 认证成功和失败记录。
+
+Worker 按验证通过的来源 ID 聚合。每个来源的第一条记录开启固定的 30 秒窗口，后续记录加入同一批，窗口到期即发送。Telegram 标题显示来源 ID 和条数，正文每行一条，例如：
+
+```text
+tokyo-01 · 2 条
+22:21:03 sshd-session(807185) [info]: Accepted publickey for shell from 192.168.34.165 port 49870 ssh2: ECDSA SHA256:4Qw57wOqjKh3rB5SY5IvbMEskGoQR65/IMuEzbI+3zM
+22:21:09 sudo(807210) [info]: shell : TTY=pts/0 ; PWD=/home/shell ; USER=root ; COMMAND=/usr/bin/id
+```
+
+### 来源凭据
+
+- `HMAC_SECRET` 是签发端和 Worker 共享的主密钥。`ALLOWED_IDENTITY` 是明文允许列表，每行一个 ID。签发端按原始 ID 的 UTF-8 字节计算 `hex(HMAC-SHA256(HMAC_SECRET, id))`，ID 区分大小写。
+- 每台机器仅配置自己的长效 `id:token`，通过 HTTPS 认证头发送。Worker 按冒号分割凭据，直接使用请求中的 ID。管理员给 GitHub 分配小写 `gh` 开头的 ID，给机器分配其他 ID。syslog 入口不添加或限制前缀。
+- 对格式有效的请求，Worker 总是计算 HMAC、恒时比较两个 32 字节值并检查允许列表，最后统一判定。名单外的 ID 和名单内但 Token 错误的 ID 都完成相同操作，返回相同的 401 和正文。
+- 单台机器凭据泄露时，从允许列表移除旧 ID，加入新 ID，并给机器换发凭据。相同主密钥会为相同 ID 派生相同 Token，因此已泄露的 ID 应永久停用。
+- GitHub 侧计划用获准的 `gh` 身份派生 Webhook secret，将派生值的十六进制文本填入 GitHub App。Worker 用相同文本验证 `X-Hub-Signature-256` 对原始请求体的签名。切换时先兼容新旧 secret，确认新签名的投递成功后再移除旧 secret。
