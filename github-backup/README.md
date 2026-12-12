@@ -117,7 +117,7 @@ git --git-dir=restored/REPOSITORY fsck --full
 开发时运行离线测试（不读取真实配置或访问 GitHub）：
 
 ```sh
-python3 -m unittest discover -s server -p 'test_github_backup*.py' -v
+python3 -m unittest discover -s github-backup -p 'test_github_backup*.py' -v
 ```
 
 上述测试命令从项目根目录执行。
