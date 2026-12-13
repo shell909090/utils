@@ -204,3 +204,24 @@ test('syslog sends ordered records in fixed windows identified by the authentica
   await instance.alarm();
   assert.match(JSON.parse(fetch.mock.calls[1].arguments[1].body).text, /Syslog · tokyo-01 · 1 条.*Next window/s);
 });
+
+test('syslog filters PAM and SSH noise before queuing', async () => {
+  const cases = [
+    ['sudo', ' pam_unix(sudo:session): session opened', 'Ignored'],
+    ['sshd-session', 'pam_unix(sshd:session): session closed', 'Ignored'],
+    ['sshd-session', ' syslogin_perform_logout: logout() returned an error', 'Ignored'],
+    ['sshd-session', 'Received disconnect from 192.0.2.1 port 42', 'Ignored'],
+    ['sshd-session', ' Unable to negotiate with 192.0.2.1 port 42', 'Ignored'],
+    ['sshd-session', 'banner exchange: Connection from 192.0.2.1', 'Ignored'],
+    ['sshd-session', 'Disconnected from user shell', 'Queued'],
+    ['sshd-session', 'Failed password for pam_unix(test)', 'Queued'],
+    ['sshd-session', 'Accepted publickey for shell', 'Queued'],
+    ['sudo', 'Unable to negotiate with another service', 'Queued'],
+  ];
+  const namespace = { idFromName: id => id, get: () => ({ fetch: () => new Response('Queued') }) };
+  for (const [program, message, expected] of cases) {
+    const response = await submitSyslog({ ...record, program, message }, 'tokyo-01', tokenFor('tokyo-01'),
+      { ...sysEnv, SYSLOG_DIGEST: namespace });
+    assert.equal(await response.text(), expected, message);
+  }
+});

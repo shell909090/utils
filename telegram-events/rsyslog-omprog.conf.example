@@ -9,7 +9,10 @@ template(name="telegramEvent" type="list" option.jsonf="on") {
 }
 
 if ($programname == "sshd-session" or $programname == "sudo" or
-    $programname == "su" or $programname == "unix_chkpwd") and $syslogseverity <= 6 then {
+    $programname == "su" or $programname == "unix_chkpwd") and $syslogseverity <= 6
+    and not re_match($msg, "^[[:space:]]*pam_unix[(]")
+    and not ($programname == "sshd-session" and
+             re_match($msg, "^[[:space:]]*(syslogin_perform_logout:|Received disconnect from |Unable to negotiate with |banner exchange:)")) then {
     action(type="omprog"
            binary="/usr/local/libexec/telegram-events-forward WORKER_HOST /etc/telegram-events.token"
            template="telegramEvent" confirmMessages="on"

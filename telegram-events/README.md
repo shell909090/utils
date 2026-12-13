@@ -86,7 +86,7 @@ python3 telegram-events/issue_token.py tokyo-01
 
 两种配置中的 `WORKER_HOST` 都只填主机名，例如 `telegram-events.shell909090.workers.dev`。
 
-1. 执行 `rsyslogd -N1` 验证配置，再重新加载。rsyslog 和 Worker 均筛选 `sshd-session`、`sudo`、`su`、`unix_chkpwd` 的 info 及以上级别（0–6）。
+1. 执行 `rsyslogd -N1` 验证配置，再重新加载。rsyslog 和 Worker 均筛选 `sshd-session`、`sudo`、`su`、`unix_chkpwd` 的 info 及以上级别（0–6）。转发时忽略所有来源的 `pam_unix(...)` 消息，以及 `sshd-session` 的 `syslogin_perform_logout:`、`Received disconnect from`、`Unable to negotiate with`、`banner exchange:`。按正文开头匹配，允许前导空白。
 2. 执行 `logger -p auth.info -t sudo -- "telegram-events test"`。入队返回 `200 Queued`。每个来源的首条记录开启固定 30 秒窗口，按接收顺序聚合。超过 Telegram 长度或单批 100 条时分批发送，单条过长会截短。
 
 ## GitHub 通知条件

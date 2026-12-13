@@ -525,10 +525,16 @@ async function handleSyslog(request, env) {
   return queueSyslog(record, id, env);
 }
 
+function ignoredSyslogMessage({ program, message }) {
+  if (/^\s*pam_unix\(/.test(message)) return true;
+  return program === 'sshd-session' &&
+    /^\s*(?:syslogin_perform_logout:|Received disconnect from |Unable to negotiate with |banner exchange:)/.test(message);
+}
+
 async function queueSyslog(record, id, env) {
   if (!/^[0-7]$/.test(String(record.severity))) return reply(400, 'Invalid severity');
   const severity = Number(record.severity);
-  if (!programs.has(record.program) || severity > 6) return reply(200, 'Ignored');
+  if (!programs.has(record.program) || severity > 6 || ignoredSyslogMessage(record)) return reply(200, 'Ignored');
   const line = syslogLine(record, severity);
   if (!line) return reply(400, 'Invalid record');
   if (!env.SYSLOG_DIGEST) return reply(503, 'Syslog binding missing');
