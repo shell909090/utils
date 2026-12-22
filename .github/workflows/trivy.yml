@@ -16,18 +16,35 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Require dependency lockfiles
         run: |
+          test -s comic-ocr/uv.lock
           test -s crawlers/uv.lock
           test -s cve/uv.lock
 
+      - name: Install verified Trivy
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Update both values together after the 72-hour observation period.
+          version=0.77.0
+          sha256=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+          dir=$(mktemp -d "$RUNNER_TEMP/trivy.XXXXXXXX")
+          cd "$dir"
+          curl -fsSL --proto '=https' --retry 3 -o trivy.tar.gz \
+            "https://github.com/aquasecurity/trivy/releases/download/v$version/trivy_${version}_Linux-64bit.tar.gz"
+          echo "$sha256  trivy.tar.gz" | sha256sum --check
+          tar -xzf trivy.tar.gz trivy
+          echo "$dir" >> "$GITHUB_PATH"
+
       - name: Scan for MEDIUM and higher vulnerabilities
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          skip-setup-trivy: 'true'
           scan-type: fs
           scan-ref: .
           scanners: vuln

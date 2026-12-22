@@ -1,0 +1,9 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    # Security updates bypass cooldown. Check release age before merging.
+    cooldown:
+      default-days: 3
