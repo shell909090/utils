@@ -1,0 +1,85 @@
+#!/bin/bash
+set -euo pipefail
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+
+USER_NAME=shell
+FILE=/etc/sudoers.d/99-temporary-grant
+TAG=sudo-grant
+
+if (( EUID != 0 )); then
+    echo "Please run with sudo." >&2
+    exit 1
+fi
+
+case "${1:-10}" in
+    off|revoke)
+        rm -f -- "$FILE"
+        logger -t "$TAG" "Revoked temporary sudo for $USER_NAME"
+        echo "Temporary sudo revoked."
+        exit 0
+        ;;
+
+    status)
+        if [[ ! -f "$FILE" ]]; then
+            echo "No temporary grant."
+            exit 0
+        fi
+
+        expires=$(sed -nE \
+            's/.*NOTAFTER=([0-9]{14})Z.*/\1/p' "$FILE")
+
+        if [[ ! "$expires" =~ ^[0-9]{14}$ ]]; then
+            echo "Invalid grant file." >&2
+            exit 1
+        fi
+
+        deadline=$(date -u -d \
+            "${expires:0:8} ${expires:8:2}:${expires:10:2}:${expires:12:2}" \
+            +%s)
+
+        remaining=$((deadline - $(date +%s)))
+
+        if (( remaining > 0 )); then
+            echo "Active: $USER_NAME"
+            echo "Expires: $(date -d "@$deadline" '+%F %T %Z')"
+            echo "Remaining: ${remaining}s"
+        else
+            echo "Expired."
+        fi
+        exit 0
+        ;;
+
+    *)
+        minutes=${1:-10}
+
+        if [[ ! "$minutes" =~ ^([1-9]|[1-5][0-9]|60)$ ]]; then
+            echo "Usage: sudo-grant [1-60|off|status]" >&2
+            exit 1
+        fi
+        ;;
+esac
+
+deadline=$(($(date +%s) + minutes * 60))
+expires=$(date -u -d "@$deadline" '+%Y%m%d%H%M%SZ')
+
+tmp=$(mktemp /etc/sudoers.d/.grant.XXXXXX)
+trap 'rm -f -- "$tmp"' EXIT
+
+printf '%s ALL=(ALL:ALL) NOTAFTER=%s NOPASSWD: ALL\n' \
+    "$USER_NAME" "$expires" > "$tmp"
+
+chown root:root "$tmp"
+chmod 0440 "$tmp"
+
+visudo -cqf "$tmp"
+
+mv -fT -- "$tmp" "$FILE"
+
+logger -t "$TAG" \
+    "Granted temporary sudo for $USER_NAME, ${minutes}min, expires $expires"
+
+echo "Temporary sudo granted: $USER_NAME"
+echo "Duration: ${minutes}min"
+echo "Expires: $(date -d "@$deadline" '+%F %T %Z')"
